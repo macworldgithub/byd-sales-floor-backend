@@ -85,6 +85,29 @@ The systemd hourly job handles scraping, validation, backups and publishing the
 snapshot. See `../virtual-yard/HOURLY_SYNC.md` for installation and service commands.
 The snapshot stays at `.runtime/virtualyard/both.json`.
 
+## BYD Nunawading inventory pages
+
+Save each Virtual Yard inventory response page as a local file and pass all pages
+to the extractor. Use Python 3.10 or later with `beautifulsoup4` installed. Keep
+the exports, normalized file, and backup under a private runtime directory.
+
+```sh
+mkdir -p .runtime/virtualyard
+python3 scripts/virtualyard/parse-inventory.py \
+  --output .runtime/virtualyard/inventory.json /path/to/page-1.json /path/to/page-2.json
+npm run import:virtualyard-inventory -- .runtime/virtualyard/inventory.json --dry-run
+npm run import:virtualyard-inventory -- .runtime/virtualyard/inventory.json \
+  --apply --backup-dir=.runtime/virtualyard/backups
+```
+
+For a truncated or incomplete export, `--allow-incomplete` extracts complete
+rows and reports the source count when available. The importer uses
+`LEAD_CENTER_MONGO_URI`. It matches listings by Virtual Yard vehicle ID, then
+uses scoped stock or VIN matches when the match is unambiguous. The live import
+backs up affected records, applies changes in a transaction and checks that a
+repeat import would make zero changes. Records absent from the export are
+retained.
+
 ## Verification
 
 Run `node --test tests/*.test.js` in the backend and
