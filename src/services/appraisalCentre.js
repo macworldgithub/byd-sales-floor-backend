@@ -10,6 +10,11 @@ const vehicle = require("./vehicleChecks");
 const media = require("./floorMedia");
 const id = (value) => String(value?._id || value || "");
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
+const vehicleFields = ["rego", "state", "vin", "make", "model", "year", "colour", "bodyType"];
+function verifiedVehicleFields(result) {
+  return Object.fromEntries(vehicleFields.filter((key) => result[key] != null && result[key] !== "")
+    .map((key) => [key, result[key]]));
+}
 const directory = () =>
   path.resolve(
     process.env.APPRAISAL_MEDIA_DIR ||
@@ -120,6 +125,21 @@ class AppraisalCentre {
         );
     else await this.panel.collection("timelineevents").insertOne(event);
   }
+  async lookupDraftVehicle(input, user) {
+    policy.access(user);
+    if (input.type !== "rego" && input.type !== "vin") {
+      fail(400, "Choose a registration or VIN lookup.");
+    }
+    const lead = input.leadId ? await this.floor.record("leads", input.leadId, user) : null;
+    const site = this.floor.site(user, lead?.dealer || lead?.site || input.site);
+    return vehicle.run(this.floor, input.type, {
+      site,
+      requestId: input.requestId,
+      rego: input.rego,
+      state: input.state,
+      vin: input.vin,
+    }, user);
+  }
   async create(input, user) {
     policy.access(user);
     if (!input.leadId)
@@ -145,7 +165,33 @@ class AppraisalCentre {
       );
       return policy.view(saved, user);
     }
-    const patch = policy.details(input, user),
+    let draftInput = input;
+    let vehicleVerification;
+    if (Object.hasOwn(input, "vehicleCheckId")) {
+      if (typeof input.vehicleCheckId !== "string" || !/^[a-f0-9]{64}$/.test(input.vehicleCheckId)) {
+        fail(400, "Choose a verified vehicle lookup.");
+      }
+      const check = await this.panel.collection("floor_vehicle_checks").findOne({
+        _id: input.vehicleCheckId,
+        owner_user_id: user.id,
+        type: { $in: ["rego", "vin"] },
+        verified: true,
+        leadId: { $exists: false },
+        dealId: { $exists: false },
+      });
+      if (!check || siteKey(check.site) !== siteKey(site) || !vehicle.VIN.test(check.vin)) {
+        fail(400, "This vehicle lookup is unavailable for the selected site. Look up the vehicle again.");
+      }
+      const identity = verifiedVehicleFields(check);
+      draftInput = { ...input };
+      for (const field of vehicleFields) delete draftInput[field];
+      Object.assign(draftInput, identity);
+      vehicleVerification = { ...identity, checkId: check._id, verified: true };
+      for (const field of ["verifiedAt", "source", "registration", "riskFlags", "warnings"]) {
+        if (check[field] != null) vehicleVerification[field] = check[field];
+      }
+    }
+    const patch = policy.details(draftInput, user),
       now = new Date();
     const profile = await require("./customerDelivery").profile(
       this.panel,
@@ -179,6 +225,7 @@ class AppraisalCentre {
       valuation: {},
       revision: 0,
       ...patch,
+      ...(vehicleVerification ? { vehicleVerification } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -441,14 +488,10 @@ class AppraisalCentre {
     }
     const identity = type !== "ppsr";
     const sameVehicle = result.vin === row.vin;
-    const identityFields = ["rego", "state", "vin", "make", "model", "year", "colour", "bodyType"];
     const patch =
       identity
         ? {
-            ...Object.fromEntries(
-              identityFields.filter((key) => result[key] != null && result[key] !== "")
-                .map((key) => [key, result[key]]),
-            ),
+            ...verifiedVehicleFields(result),
             ppsrStatus: sameVehicle ? row.ppsrStatus || "Pending" : "Pending",
             ppsrDetails: sameVehicle ? row.ppsrDetails || null : null,
             vehicleVerification: result,

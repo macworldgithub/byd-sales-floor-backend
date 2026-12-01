@@ -7,6 +7,7 @@ const { ObjectId } = require("mongoose").mongo;
 const { database } = require("./helpers/floorMemory");
 const { AppraisalCentre } = require("../src/services/appraisalCentre");
 const policy = require("../src/services/appraisalPolicy");
+const vehicle = require("../src/services/vehicleChecks");
 const user = {
   id: "staff-1",
   name: "Sales Person",
@@ -170,6 +171,57 @@ test("creation resolves canonical customer details and request retries return on
     service.create({ ...input, leadId: String(new ObjectId()) }, user),
     /not found/,
   );
+});
+test("draft lookups use the customer's site without attaching vehicle data before creation", async (t) => {
+  const { service, own } = fixture();
+  const provider = t.mock.method(vehicle, "run", async (floor, type, input) => {
+    assert.equal(floor, service.floor);
+    assert.equal(type, "rego");
+    assert.equal(input.site, user.site);
+    assert.equal(input.leadId, undefined);
+    assert.equal(input.dealId, undefined);
+    return { vin: "LGXCE4C88P0123456", checkId: "a".repeat(64) };
+  });
+  await assert.rejects(service.lookupDraftVehicle({ type: "ppsr" }, user), /registration or VIN/);
+  await assert.rejects(service.lookupDraftVehicle({ type: "rego", leadId: String(new ObjectId()) }, user), /not found/);
+  const found = await service.lookupDraftVehicle({
+    type: "rego", leadId: String(own._id), dealId: "ignored", site: "BYD Nunawading",
+    rego: "BYD007", state: "VIC", requestId: "draft-lookup-123",
+  }, user);
+  assert.equal(found.checkId, "a".repeat(64));
+  assert.equal(provider.mock.callCount(), 1);
+});
+
+test("draft creation carries a verified lookup from the same owner and site into the appraisal", async () => {
+  const { service, own } = fixture();
+  const check = {
+    _id: "a".repeat(64), type: "vin", site: user.site, owner_user_id: user.id, verified: true,
+    vin: "LGXCE4C88P0123456", rego: "BYD007", state: "VIC", make: "BYD", model: "ATTO 3",
+    year: 2023, colour: "White", bodyType: "SUV", source: "InfoAgent NEVDIS",
+    registration: { status: "EXPIRED" }, warnings: ["Vehicle registration is expired."],
+  };
+  const checks = service.panel.collection("floor_vehicle_checks");
+  await checks.insertOne(check);
+  await checks.insertOne({ ...check, _id: "b".repeat(64), site: "BYD Nunawading" });
+  await checks.insertOne({ ...check, _id: "c".repeat(64), owner_user_id: "other" });
+  for (const key of ["b", "c", "d"]) {
+    await assert.rejects(service.create({
+      leadId: String(own._id), requestId: "create-with-lookup", vehicleCheckId: key.repeat(64),
+    }, user), /lookup is unavailable/);
+  }
+  const found = await service.create({
+    leadId: String(own._id), requestId: "create-with-lookup", vehicleCheckId: check._id,
+    vin: "JTDKN3DU501882910", make: "Spoofed", ppsrStatus: "Clear",
+  }, user);
+  assert.equal(found.vin, check.vin);
+  assert.equal(found.rego, check.rego);
+  assert.equal(found.make, check.make);
+  assert.equal(found.year, check.year);
+  assert.equal(found.bodyType, check.bodyType);
+  assert.equal(found.vehicleVerification.checkId, check._id);
+  assert.deepEqual(found.vehicleVerification.warnings, check.warnings);
+  assert.equal(found.vehicleVerification.owner_user_id, undefined);
+  assert.equal(found.ppsrStatus, "Pending");
 });
 test("valuations are manager-only and unverified legacy clear statuses are never presented as verified", async () => {
   const { service } = fixture();

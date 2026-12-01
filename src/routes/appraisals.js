@@ -133,6 +133,10 @@ router.post(
   "/",
   run((req, s) => s.create(req.body, req.user)),
 );
+router.post(
+  "/lookup-vehicle",
+  run((req, s) => s.lookupDraftVehicle(req.body, req.user)),
+);
 router.get(
   "/:id",
   run(async (req, s) =>
