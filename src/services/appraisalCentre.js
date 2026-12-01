@@ -439,14 +439,15 @@ class AppraisalCentre {
           );
       throw error;
     }
+    const identity = type !== "ppsr";
     const sameVehicle = result.vin === row.vin;
+    const identityFields = ["rego", "state", "vin", "make", "model", "year", "colour", "bodyType"];
     const patch =
-      type === "rego"
+      identity
         ? {
             ...Object.fromEntries(
-              ["rego", "state", "vin", "make", "model", "year", "colour"].map(
-                (k) => [k, result[k]],
-              ),
+              identityFields.filter((key) => result[key] != null && result[key] !== "")
+                .map((key) => [key, result[key]]),
             ),
             ppsrStatus: sameVehicle ? row.ppsrStatus || "Pending" : "Pending",
             ppsrDetails: sameVehicle ? row.ppsrDetails || null : null,
@@ -459,8 +460,8 @@ class AppraisalCentre {
         patch,
         input.revision,
         user,
-        type === "rego" ? "Registration verified" : "PPSR checked",
-        type === "rego" ? result.vin : result.status,
+        identity ? "Vehicle identity verified" : "PPSR checked",
+        identity ? result.vin : result.status,
       ),
       user,
     );

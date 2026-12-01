@@ -156,6 +156,10 @@ router.post(
   run((req, s) => s.check(req.params.id, "rego", req.body, req.user)),
 );
 router.post(
+  "/:id/vin",
+  run((req, s) => s.check(req.params.id, "vin", req.body, req.user)),
+);
+router.post(
   "/:id/ppsr",
   run((req, s) => s.check(req.params.id, "ppsr", req.body, req.user)),
 );

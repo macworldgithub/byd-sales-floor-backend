@@ -76,3 +76,91 @@ test('a direct VIN check attaches to imported records with null trade-in data', 
   assert.equal(f.panel.tables.get('customers')[0].tradeIn.vin, vin);
   assert.equal(f.lead.tables.get('deals')[0].tradeIn.ppsrStatus, 'Clear');
 }));
+
+async function withInfoAgent(work) {
+  const settings = {
+    INFOAGENT_CLIENT_ID: 'infoagent-test',
+    INFOAGENT_CLIENT_SECRET: 'fixture-secret',
+    INFOAGENT_BASE_URL: 'https://infoagent.example.invalid',
+    INFOAGENT_AUTH_URL: 'https://infoagent.example.invalid/auth/v1/token/oauth',
+  };
+  const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  Object.assign(process.env, settings);
+  try { await work(); }
+  finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test('InfoAgent supports plate and VIN reports, caches OAuth, and keeps PPSR separate', async () => withInfoAgent(async () => {
+  const { service, lead } = fixture();
+  Object.assign(lead.tables.get('leads')[0], {
+    tradeInVin: vin, ppsrStatus: 'Clear', ppsrCertificate: { certificateNumber: 'existing-certificate' },
+  });
+  const reports = [];
+  let authentications = 0;
+  const fetch = async (url, options) => {
+    assert.equal(options.method, 'POST');
+    assert.equal(options.redirect, 'error');
+    if (url.endsWith('/auth/v1/token/oauth')) {
+      authentications++;
+      assert.match(options.headers.Authorization, /^Basic /);
+      assert.equal(options.body, 'grant_type=client_credentials');
+      return { ok: true, json: async () => ({ access_token: 'fixture-token', expires_in: 3600 }) };
+    }
+    assert.equal(url, 'https://infoagent.example.invalid/nevdis/v1/vehicle-report');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    reports.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ result: { responseCode: 'SUCCESS', vehicles: [{
+      identification: { plate: 'ABC123', state: 'VIC', vin },
+      extendedData: { makeDescription: 'BYD', modelDescription: 'ATTO 3', colour: 'White' },
+      vehicleAge: { yearOfManufacture: 2023 },
+      registration: { status: 'EXPIRED', expiryDate: '2026-01-01' },
+      stolenInfo: { incidents: [{ jurisdiction: 'VIC' }] },
+      writtenOffInfo: { isWrittenOff: true },
+    }] } }) };
+  };
+
+  assert.equal(checks.readiness().vin.configured, true);
+  const rego = await checks.run(service, 'rego', { rego: 'abc 123', state: 'vic', requestId: 'infoagent-rego' }, user, fetch);
+  const input = { vin, leadId: 'lead-1', requestId: 'infoagent-vin' };
+  const result = await checks.run(service, 'vin', input, user, fetch);
+  const replay = await checks.run(service, 'vin', input, user, fetch);
+
+  assert.equal(rego.source, 'InfoAgent NEVDIS');
+  assert.equal(result.registration.status, 'EXPIRED');
+  assert.deepEqual(result.riskFlags, { isStolen: true, isWrittenOff: true });
+  assert.equal(result.warnings.length, 3);
+  assert.equal(replay.checkId, result.checkId);
+  assert.equal(authentications, 1);
+  assert.equal(reports.length, 2);
+  assert.equal(reports[0].plate, 'ABC123');
+  assert.equal(reports[0].state, 'VIC');
+  assert.equal(reports[1].vin, vin);
+  assert.equal(reports[1].plate, undefined);
+  assert.ok(reports[1].products.includes('WRITTEN_OFF_INFO'));
+  assert.equal(lead.tables.get('leads')[0].ppsrCertificate.certificateNumber, 'existing-certificate');
+}));
+
+test('InfoAgent VIN mismatches and no-match responses never verify a vehicle', async () => withInfoAgent(async () => {
+  const { service, panel } = fixture();
+  const badResult = async () => ({ ok: true, json: async () => ({
+    access_token: 'fixture-token',
+    result: { responseCode: 'SUCCESS', vehicles: [{ identification: { vin: 'JTDKN3DU501882910' } }] },
+  }) });
+  await assert.rejects(checks.lookupVin(vin, badResult), /different VIN/);
+
+  const input = { vin, requestId: 'infoagent-no-match' };
+  let calls = 0;
+  const notFound = async () => {
+    calls++;
+    return { ok: true, json: async () => ({ result: { responseCode: 'VEHICLE_NOT_FOUND' } }) };
+  };
+  await assert.rejects(checks.run(service, 'vin', input, user, notFound), error => error.statusCode === 404);
+  await assert.rejects(checks.run(service, 'vin', input, user, notFound), error => error.statusCode === 404);
+  assert.equal(calls, 1);
+  assert.equal(panel.tables.get('floor_vehicle_checks'), undefined);
+}));

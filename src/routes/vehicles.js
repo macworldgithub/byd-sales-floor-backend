@@ -5,12 +5,17 @@ const { SalesFloorOperations } = require("../services/salesFloorOperations");
 const checks = require("../services/vehicleChecks");
 const router = express.Router();
 router.use(authenticate);
+router.use((req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 router.get("/status", (req, res) =>
   res.json({ success: true, data: checks.readiness() }),
 );
 // Paid requests require a POST and a stable request ID. No simulator fallback.
 for (const [path, type] of [
   ["lookup-rego", "rego"],
+  ["lookup-vin", "vin"],
   ["ppsr-check", "ppsr"],
 ]) {
   router.get(`/${path}`, (req, res) =>

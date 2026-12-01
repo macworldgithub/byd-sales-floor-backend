@@ -53,6 +53,7 @@ const opportunitySchema = new mongoose.Schema(
     trade_in_details: {
       makeModel: { type: String, default: '' },
       rego: { type: String, default: '' },
+      vin: { type: String, default: '' },
       year: { type: Number, default: null },
       valuation: { type: Number, default: 0 },
       status: {
